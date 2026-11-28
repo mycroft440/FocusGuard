@@ -267,7 +267,23 @@ install_and_arm() {
     sleep 6
     go_home
     sleep 3
-    log "  proteção do menu de prontidão: $(overlay_state)"
+    local ready
+    ready="$(overlay_state)"
+    if [ "$ready" = "AUSENTE" ] && [ "$apk" = "e2e-apks/new.apk" ]; then
+        # O serviço de acessibilidade não conectou (o framework ainda subia): religa.
+        log "  serviço sem proteção de prontidão; religando a acessibilidade"
+        adb shell settings put secure enabled_accessibility_services null
+        sleep 3
+        adb shell settings put secure enabled_accessibility_services "$SVC"
+        adb shell settings put secure accessibility_enabled 1
+        sleep 8
+        go_home
+        sleep 6
+        go_home
+        sleep 3
+        ready="$(overlay_state)"
+    fi
+    log "  proteção do menu de prontidão: $ready"
 }
 
 post_notifications() {
@@ -549,14 +565,18 @@ power_off_round() {
 # - tela de bloqueio ligada (deslizar), para ela aparecer ao acender a tela;
 # - o shell pode postar notificações (o Android 13+ pede a permissão).
 prepare_device() {
-    # A troca de idioma reinicia o framework logo depois do boot: espera ele responder.
+    # A troca de idioma reinicia o framework logo depois do boot (sys.boot_completed
+    # continua 1): espera a tela inicial voltar a ter o foco.
+    sleep 10
     for _ in $(seq 1 60); do
         if adb shell settings get global power_button_long_press >/dev/null 2>&1 &&
-            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            focused_window | grep -qi "launcher"; then
             break
         fi
+        adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
         sleep 2
     done
+    log "Tela em foco antes do teste: $(focused_window)"
     sleep 5
     adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
     adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
