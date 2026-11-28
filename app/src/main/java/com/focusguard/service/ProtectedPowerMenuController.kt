@@ -146,8 +146,14 @@ class ProtectedPowerMenuController(
             scheduleSafeModeProbe()
         }
         // Menu do sistema liberado: nada aqui volta a cobri-lo. A vigia acima e a
-        // conferência periódica cuidam dele até o fim da liberação.
-        if (passThroughAction != null) return packageName == service.packageName
+        // conferência periódica cuidam dele até o fim da liberação. Os eventos do
+        // System UI continuam só com a proteção, como quando ela está na frente: o
+        // resto do serviço não reage ao menu do sistema aberto (a cortina de bloqueio
+        // ou um Voltar fechariam o menu antes de a pessoa tocar nele).
+        if (passThroughAction != null) {
+            return packageName == service.packageName ||
+                PowerMenuProtectionPolicy.isSystemUiPackage(packageName)
+        }
 
         if (overlayVisible && packageName == service.packageName) return true
 
