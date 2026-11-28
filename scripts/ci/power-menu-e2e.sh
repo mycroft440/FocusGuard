@@ -11,6 +11,11 @@
 #    menu nativo.
 # 4. Toca em Emergência, Reiniciar e Desligar na proteção e confere se o Android
 #    executa cada uma (discador de emergência, reinício e desligamento).
+# 5. Liberação do menu do sistema (o que acontece quando o aparelho não aceita o toque
+#    encaminhado, forçado aqui por um arquivo que só a versão de depuração lê): a
+#    proteção sai da frente e volta sozinha no fim do prazo; segurar Desligar no menu
+#    liberado (o pedido de Modo Seguro) é coberto e fechado; tocar no Reiniciar nativo
+#    reinicia.
 #
 # Resultados, capturas de tela e logs ficam em power-menu-e2e/.
 set -u
@@ -22,6 +27,7 @@ RESULTS="$OUT/results.txt"
 PKG="com.focusguard.v2.debug"
 SVC="$PKG/com.focusguard.service.BlockingAccessibilityService"
 DB="/data/data/$PKG/databases/focusguard_database"
+PASS_THROUGH_FLAG="/data/data/$PKG/files/e2e_power_menu_pass_through"
 
 log() { echo "$*" | tee -a "$RESULTS"; }
 shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || true; }
@@ -126,6 +132,75 @@ if match:
     fi
     log "  toque em ($center) no cartão $card"
     adb shell input tap $center
+}
+
+# Faz o toque nos cartões liberar o menu do sistema em vez de encaminhar o toque.
+force_pass_through() {
+    local owner
+    owner="$(adb shell stat -c %u:%g "/data/data/$PKG" | tr -d '\r')"
+    adb shell "mkdir -p /data/data/$PKG/files && touch $PASS_THROUGH_FLAG && chown $owner /data/data/$PKG/files $PASS_THROUGH_FLAG && restorecon -R /data/data/$PKG/files" >/dev/null 2>&1 || true
+    log "  liberação forçada: $(adb shell "test -f $PASS_THROUGH_FLAG && echo ligada || echo desligada" | tr -d '\r')"
+}
+
+clear_pass_through() {
+    adb shell rm -f "$PASS_THROUGH_FLAG" >/dev/null 2>&1 || true
+}
+
+# Centro do botão nativo que o app registrou ao liberar o menu do sistema
+# ("Menu do sistema liberado: RESTART=[l,t][r,b]").
+released_center() {
+    adb logcat -d 2>/dev/null | tr -d '\r' | grep "Menu do sistema liberado: $1=" | tail -n 1 \
+        | python3 -c '
+import re, sys
+match = re.search(r"=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", sys.stdin.read())
+if match:
+    left, top, right, bottom = map(int, match.groups())
+    if right > left and bottom > top:
+        print((left + right) // 2, (top + bottom) // 2)
+'
+}
+
+banner_present() {
+    if adb shell dumpsys window windows 2>/dev/null | grep -q "FocusGuardPowerMenuPassThrough"; then
+        echo "sim"
+    else
+        echo "nao"
+    fi
+}
+
+app_logged() {
+    if adb logcat -d 2>/dev/null | tr -d '\r' | grep -q "$1"; then echo "sim"; else echo "nao"; fi
+}
+
+uptime_seconds() {
+    adb shell cut -d. -f1 /proc/uptime 2>/dev/null | tr -d '\r'
+}
+
+# Espera o aparelho reiniciar (o uptime volta a contar) e o prepara de novo.
+#   $1 = uptime antes do toque; $2 = prefixo das capturas
+wait_restart_and_rearm() {
+    local uptime_before="$1"
+    local restarted="nao"
+    for _ in $(seq 1 30); do
+        sleep 2
+        local uptime_now
+        uptime_now="$(uptime_seconds)"
+        if [ -z "$uptime_now" ] || [ "$uptime_now" -lt "$uptime_before" ] 2>/dev/null; then
+            restarted="sim"
+            break
+        fi
+    done
+    if [ "$restarted" = "nao" ]; then
+        return 1
+    fi
+    wait_boot || log "  o aparelho não terminou de ligar"
+    become_root
+    sleep 15
+    adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+    go_home
+    shot "$2-depois-de-reiniciar"
+    log "  depois de religar: proteção=$(overlay_state)"
+    return 0
 }
 
 open_power_menu() {
@@ -273,6 +348,116 @@ emergency_round() {
     go_home
 }
 
+# Sem toque no menu liberado, a proteção volta a cobri-lo no fim do prazo (15 s).
+passthrough_expiry_round() {
+    log "[atual] Liberação: o prazo acaba e a proteção volta"
+    adb logcat -c >/dev/null 2>&1 || true
+    open_power_menu
+    log "  proteção antes do toque: $(overlay_state)"
+    tap_card POWER_OFF
+    sleep 2
+    local released banner
+    released="$(overlay_state)"
+    banner="$(banner_present)"
+    shot "atual-liberacao"
+    log "  liberado: proteção=$released, aviso no topo=$banner, botão nativo=$(released_center POWER_OFF)"
+    sleep 16
+    local back
+    back="$(overlay_state)"
+    shot "atual-liberacao-expirou"
+    log "  depois do prazo: proteção=$back, aviso no topo=$(banner_present)"
+    if [ "$released" = "OCULTA" ] && [ "$banner" = "sim" ] && [ "$back" = "VISIVEL" ]; then
+        log "  RESULTADO: a liberação abre o menu do sistema e a proteção volta no fim do prazo"
+    else
+        log "  RESULTADO: FALHA na liberação (liberado=$released, aviso=$banner, depois=$back)"
+    fi
+    power_logs "Liberação"
+    tap_card CANCEL
+    sleep 3
+    go_home
+}
+
+# Segurar Desligar no menu liberado pede o Modo Seguro: a vigia cobre e fecha o pedido.
+passthrough_safe_mode_round() {
+    log "[atual] Liberação: segurar Desligar (pedido de Modo Seguro)"
+    adb logcat -c >/dev/null 2>&1 || true
+    open_power_menu
+    tap_card POWER_OFF
+    sleep 2
+    local center
+    center="$(released_center POWER_OFF)"
+    log "  liberado: proteção=$(overlay_state), botão nativo Desligar=($center)"
+    if [ -z "$center" ]; then
+        log "  RESULTADO: FALHA do teste, o app não registrou o botão nativo Desligar"
+        power_logs "Modo Seguro"
+        go_home
+        return
+    fi
+    local uptime_before
+    uptime_before="$(uptime_seconds)"
+    adb shell input swipe $center $center 3000
+    sleep 1
+    shot "atual-modo-seguro-logo-depois"
+    sleep 3
+    shot "atual-modo-seguro"
+    local blocked state
+    blocked="$(app_logged "Pedido de Modo Seguro coberto e fechado")"
+    state="$(overlay_state)"
+    log "  pedido coberto e fechado pelo app: $blocked, proteção: $state, foco: $(focused_window)"
+    local uptime_now
+    uptime_now="$(uptime_seconds)"
+    if [ -n "$uptime_now" ] && [ "$uptime_now" -lt "$uptime_before" ] 2>/dev/null; then
+        log "  RESULTADO: FALHA, o aparelho reiniciou (Modo Seguro?)"
+        power_logs "Modo Seguro"
+        wait_restart_and_rearm 999999 "atual-modo-seguro" || true
+        return
+    fi
+    if [ "$blocked" = "sim" ]; then
+        log "  RESULTADO: o pedido de Modo Seguro foi coberto e fechado"
+    elif [ "${E2E_DEVICE_OWNER:-false}" = "true" ]; then
+        log "  RESULTADO: sem pedido de Modo Seguro (o Device Owner já o proíbe)"
+    else
+        log "  RESULTADO: FALHA, o pedido de Modo Seguro não foi coberto"
+    fi
+    power_logs "Modo Seguro"
+    # Fecha o que tiver sobrado sem confirmar nada.
+    adb shell input keyevent KEYCODE_BACK
+    sleep 2
+    adb shell input keyevent KEYCODE_BACK
+    sleep 6
+    go_home
+}
+
+# Tocar no Reiniciar nativo do menu liberado reinicia.
+passthrough_restart_round() {
+    log "[atual] Liberação: tocar no Reiniciar do sistema"
+    adb logcat -c >/dev/null 2>&1 || true
+    open_power_menu
+    tap_card RESTART
+    sleep 2
+    local center
+    center="$(released_center RESTART)"
+    log "  liberado: proteção=$(overlay_state), botão nativo Reiniciar=($center)"
+    if [ -z "$center" ]; then
+        log "  RESULTADO: FALHA do teste, o app não registrou o botão nativo Reiniciar"
+        power_logs "Reiniciar liberado"
+        go_home
+        return
+    fi
+    local uptime_before
+    uptime_before="$(uptime_seconds)"
+    adb logcat -d > "$OUT/logcat-reiniciar-liberado.txt" 2>/dev/null || true
+    adb shell input tap $center
+    if wait_restart_and_rearm "$uptime_before" "atual-reiniciar-liberado"; then
+        log "  RESULTADO: o Reiniciar do sistema, tocado na liberação, reiniciou"
+    else
+        shot "atual-reiniciar-liberado-falhou"
+        log "  RESULTADO: FALHA, o aparelho não reiniciou pela liberação"
+        power_logs "Reiniciar liberado"
+        go_home
+    fi
+}
+
 restart_round() {
     log "[atual] Reiniciar"
     open_power_menu
@@ -363,6 +548,13 @@ adb logcat -c >/dev/null 2>&1 || true
 shield_round
 dump_native_menu
 emergency_round
+
+force_pass_through
+passthrough_expiry_round
+passthrough_safe_mode_round
+passthrough_restart_round
+clear_pass_through
+adb logcat -c >/dev/null 2>&1 || true
 
 adb logcat -d > "$OUT/logcat-antes-de-reiniciar.txt" 2>/dev/null || true
 restart_round

@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">確認するには、%1$s をもう一度タップしてください。</string>
+    <string name="protected_power_menu_pass_through">システムメニューで%1$sをタップし、端末の案内に従ってください。</string>
+    <string name="protected_power_menu_safe_mode_blocked">HardBlock の保護中はセーフモードを使用できません。</string>
 </resources>

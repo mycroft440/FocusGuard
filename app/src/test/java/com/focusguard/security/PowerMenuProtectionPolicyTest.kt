@@ -315,4 +315,85 @@ class PowerMenuProtectionPolicyTest {
             )
         ).isEqualTo(DirectDecision.MATCH)
     }
+
+    @Test
+    fun `safe mode prompts are recognised in system dialogs and the samsung menu`() {
+        // AOSP/Pixel: diálogo do Android ao segurar Desligar.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "android",
+                className = "android.app.AlertDialog",
+                values = listOf("Reiniciar no modo de segurança", "Cancelar", "OK")
+            )
+        ).isTrue()
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "android",
+                className = "android.app.AlertDialog",
+                values = listOf("Reboot to safe mode", "OK")
+            )
+        ).isTrue()
+        // Samsung: o botão aparece dentro do próprio menu de energia.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "android.widget.FrameLayout",
+                values = listOf("Desligar", "Modo de segurança")
+            )
+        ).isTrue()
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "android.widget.FrameLayout",
+                values = listOf("Abgesicherter Modus")
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun `safe mode text outside system dialogs is never a prompt`() {
+        // Um app qualquer falando do Modo Seguro.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.example.browser",
+                className = "android.widget.FrameLayout",
+                values = listOf("Como sair do modo de segurança")
+            )
+        ).isFalse()
+        // Uma notificação na cortina que só menciona o modo.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "android.widget.FrameLayout",
+                values = listOf(
+                    "com.android.systemui:id/notification_stack_scroller",
+                    "Dica: o modo de segurança desativa apps"
+                )
+            )
+        ).isFalse()
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
+                values = listOf("Safe mode")
+            )
+        ).isFalse()
+        // O menu de energia comum não tem nada de Modo Seguro.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "com.android.systemui.globalactions.GlobalActionsDialogLite",
+                values = listOf("Desligar", "Reiniciar", "Chamada de emergência")
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `safe mode prompts come only from system ui and android windows`() {
+        assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("android")).isTrue()
+        assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("com.android.systemui")).isTrue()
+        assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("")).isTrue()
+        assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("com.android.settings")).isFalse()
+        assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("com.example.browser")).isFalse()
+    }
 }

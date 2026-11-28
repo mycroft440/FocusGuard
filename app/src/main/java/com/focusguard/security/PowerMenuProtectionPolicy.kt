@@ -84,6 +84,48 @@ object PowerMenuProtectionPolicy {
         terms.map(::normalize)
     }
 
+    /**
+     * Como cada fabricante chama o Modo Seguro. É o único caminho do menu de energia
+     * que desliga a proteção: o Android reinicia sem apps de terceiros. O pedido vem
+     * de um diálogo do sistema ("Reiniciar no modo de segurança", no pacote android)
+     * ou de um botão que aparece no próprio menu (Samsung, ao segurar Desligar).
+     */
+    private val safeModeTerms = listOf(
+        "modo de segurança", "modo seguro", "safe mode", "mode sans échec",
+        "abgesicherter modus", "abgesicherten modus", "безопасный режим",
+        "безопасном режиме", "безопасного режима", "セーフモード", "安全模式",
+        "안전 모드", "mode aman", "chế độ an toàn", "सुरक्षित मोड", "सेफ़ मोड",
+        "নিরাপদ মোড", "సేఫ్ మోడ్", "الوضع الآمن", "محفوظ موڈ", "hali salama"
+    ).map(::normalize)
+
+    /** Janelas que podem pedir o Modo Seguro: o System UI e os diálogos do Android. */
+    private val safeModePromptPackages = systemUiPackages + "android"
+
+    /** Pacote de janela que pode pedir o Modo Seguro (vazio: alguns fabricantes omitem). */
+    fun isSafeModePromptPackage(packageName: String): Boolean =
+        packageName.isBlank() || packageName in safeModePromptPackages
+
+    /**
+     * True quando um evento ou uma janela do sistema pede o Modo Seguro. Notificações
+     * e a barra de status nunca contam: uma notificação pode só mencionar o modo.
+     */
+    fun isSafeModePrompt(
+        packageName: String,
+        className: String,
+        values: Iterable<CharSequence?>
+    ): Boolean {
+        if (packageName !in safeModePromptPackages) return false
+        if (knownNonPowerClassMarkers.any { className.contains(it, ignoreCase = true) }) {
+            return false
+        }
+        // A cortina e a tela de bloqueio mostram notificações de qualquer app.
+        if (hasNonPowerSurfaceId(values)) return false
+        return values.any { value ->
+            val normalizedValue = normalize(value?.toString().orEmpty())
+            normalizedValue.isNotBlank() && safeModeTerms.any(normalizedValue::contains)
+        }
+    }
+
     fun isSystemUiPackage(packageName: String): Boolean = packageName in systemUiPackages
 
     fun termsFor(action: Action): List<String> = termsByAction.getValue(action)

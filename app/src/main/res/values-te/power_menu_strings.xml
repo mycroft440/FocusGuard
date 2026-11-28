@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">నిర్ధారించడానికి %1$sపై మళ్లీ నొక్కండి.</string>
+    <string name="protected_power_menu_pass_through">సిస్టమ్ మెనూలో %1$sను నొక్కి, ఫోన్ చూపే దశలను అనుసరించండి.</string>
+    <string name="protected_power_menu_safe_mode_blocked">HardBlock పరికరాన్ని రక్షిస్తున్నంత వరకు సేఫ్ మోడ్ బ్లాక్ చేయబడింది.</string>
 </resources>

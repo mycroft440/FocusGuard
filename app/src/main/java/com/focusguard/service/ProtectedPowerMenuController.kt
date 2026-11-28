@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -33,6 +34,7 @@ import com.focusguard.security.PowerMenuProtectionPolicy
 import com.focusguard.security.PowerMenuProtectionPolicy.Action
 import com.focusguard.security.PowerMenuProtectionPolicy.DirectDecision
 import com.focusguard.utils.FocusGuardLogger
+import java.io.File
 
 private object HardBlockPowerMenuColors {
     val backgroundTop = Color.rgb(13, 13, 13)
@@ -68,6 +70,7 @@ class ProtectedPowerMenuController(
         REQUEST_BACK_FALLBACK
     }
     internal enum class NativePressMethod { TAP, CLICK }
+    internal enum class PassThroughDecision { KEEP, END, COVER_AGAIN }
     internal enum class NativePressStep {
         PRESS,
         RETRY_LOOKUP,
@@ -104,6 +107,15 @@ class ProtectedPowerMenuController(
     private val actionCards = linkedMapOf<Action, View>()
     private var cancelButton: View? = null
 
+    // Menu do sistema liberado para a pessoa tocar direto, quando o aparelho não
+    // aceitou o toque encaminhado. A vigia do Modo Seguro segue ligada.
+    private var passThroughAction: Action? = null
+    private var passThroughStartedAtElapsed = 0L
+    private var passThroughBanner: View? = null
+    private var safeModeGuardUntilElapsed = 0L
+    private val passThroughRunnable = Runnable { checkPassThrough() }
+    private val safeModeProbeToken = Any()
+
     fun isVisible(): Boolean = overlayVisible
 
     fun handleAccessibilityEvent(
@@ -118,6 +130,24 @@ class ProtectedPowerMenuController(
         }
 
         val packageName = event.packageName?.toString().orEmpty()
+
+        // Vigia do Modo Seguro: com a proteção ativa, um pedido de Modo Seguro em
+        // qualquer janela do sistema é coberto e fechado na hora, em qualquer marca.
+        if (isSafeModeSignal(event, packageName)) {
+            blockSafeMode()
+            return true
+        }
+        // Segurar um botão do System UI é o gesto que pede o Modo Seguro na Samsung,
+        // e o botão aparece sem texto no evento: confere as janelas logo em seguida.
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED &&
+            PowerMenuProtectionPolicy.isSafeModePromptPackage(packageName)
+        ) {
+            scheduleSafeModeProbe()
+        }
+        // Menu do sistema liberado: nada aqui volta a cobri-lo. A vigia acima e a
+        // conferência periódica cuidam dele até o fim da liberação.
+        if (passThroughAction != null) return packageName == service.packageName
+
         if (overlayVisible && packageName == service.packageName) return true
 
         val relevantEvent = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -296,6 +326,12 @@ class ProtectedPowerMenuController(
         screenOff = true
         mainHandler.removeCallbacks(recheckRunnable)
         recheckScheduled = false
+        // Há aparelhos que mantêm o menu do sistema depois de apagar a tela: ele
+        // volta coberto, e a conferência ao acender decide se a proteção sai.
+        if (passThroughAction != null) {
+            endPassThrough()
+            show()
+        }
         if (!shouldKeepPowerOverlayOnScreenOff(overlayVisible)) {
             dismiss()
         }
@@ -596,6 +632,9 @@ class ProtectedPowerMenuController(
     private fun release() {
         mainHandler.removeCallbacks(recheckRunnable)
         recheckScheduled = false
+        endPassThrough()
+        mainHandler.removeCallbacksAndMessages(safeModeProbeToken)
+        safeModeGuardUntilElapsed = 0L
         val current = overlay
         if (current != null && overlayAttached) {
             runCatching { windowManager.removeViewImmediate(current) }
@@ -794,6 +833,10 @@ class ProtectedPowerMenuController(
 
     private fun performNativeSinglePress(action: Action) {
         FocusGuardLogger.log("PowerMenu", "Cartão $action tocado na proteção")
+        if (passThroughForcedForTests()) {
+            startPassThrough(action, pressed = false)
+            return
+        }
         // Com Device Owner, reiniciar usa a API oficial do Android: não depende da
         // árvore de acessibilidade do menu nativo, que muda entre fabricantes.
         if (action == Action.RESTART && rebootWithDeviceOwner()) {
@@ -891,16 +934,289 @@ class ProtectedPowerMenuController(
                 "Ação ${press.action} não concluída no menu nativo: $step, toques entregues=${press.delivered}"
             )
         }
-        when {
-            step == NativePressStep.DONE_SENT ->
-                showStatus(R.string.protected_power_menu_action_sent)
-            // O botão foi acionado e continua na tela: outro toque no cartão repete
-            // a sequência inteira.
-            step == NativePressStep.DONE_EXHAUSTED && press.delivered > 0 ->
-                showConfirmStatus(press.action)
-            else -> showStatus(R.string.protected_power_menu_action_unavailable)
+        if (step == NativePressStep.DONE_SENT) {
+            showStatus(R.string.protected_power_menu_action_sent)
+            if (isPrimaryAction(press.action)) scheduleSentFollowUp(press)
+        } else {
+            // O menu do aparelho não respondeu ao HardBlock: o botão seguiu na tela ou
+            // nem foi achado. A pessoa toca nele direto, do jeito que o fabricante
+            // espera (toque, confirmação, deslizar, senha), com a vigia ligada.
+            startPassThrough(
+                press.action,
+                pressed = step == NativePressStep.DONE_EXHAUSTED && press.delivered > 0
+            )
         }
         scheduleRecheck()
+    }
+
+    /**
+     * O botão sumiu depois do toque, mas o menu do sistema seguiu aberto: ele está
+     * pedindo algo que o HardBlock não reconhece (outra confirmação, a senha do
+     * aparelho). A pessoa conclui no menu do sistema.
+     */
+    private fun scheduleSentFollowUp(press: NativePress) {
+        postNativePress(PRIMARY_SENT_FOLLOW_UP_MILLIS) {
+            if (!isCurrentNativePress(press) || passThroughAction != null) return@postNativePress
+            if (nativePowerMenuPresent()) startPassThrough(press.action, pressed = true)
+        }
+    }
+
+    /**
+     * Libera o menu do sistema por alguns segundos: a proteção sai da frente, um aviso
+     * no topo diz o que tocar e a vigia do Modo Seguro segue ligada. Funciona em
+     * qualquer marca porque quem toca no botão é a pessoa.
+     */
+    private fun startPassThrough(action: Action, pressed: Boolean) {
+        if (!overlayVisible || passThroughAction != null) {
+            if (pressed) {
+                showConfirmStatus(action)
+            } else {
+                showStatus(R.string.protected_power_menu_action_unavailable)
+            }
+            return
+        }
+        val nativeTarget = findNativeActionTarget(action)
+        FocusGuardLogger.log(
+            "PowerMenu",
+            "Menu do sistema liberado: $action=${nativeTarget?.let { boundsOf(it.tapNode) } ?: "?"}"
+        )
+        nativeTarget?.recycle()
+        cancelNativePress()
+        clearPendingPrimaryAction()
+        passThroughAction = action
+        passThroughStartedAtElapsed = SystemClock.elapsedRealtime()
+        hideShieldKeepingTracking()
+        showPassThroughBanner(action)
+        mainHandler.removeCallbacks(passThroughRunnable)
+        mainHandler.postDelayed(passThroughRunnable, PASS_THROUGH_CHECK_MILLIS)
+    }
+
+    private fun checkPassThrough() {
+        if (passThroughAction == null) return
+        if (screenOff) {
+            endPassThrough()
+            return
+        }
+        if (findSafeModePrompt()) {
+            blockSafeMode()
+            return
+        }
+        val elapsed = SystemClock.elapsedRealtime() - passThroughStartedAtElapsed
+        when (passThroughDecision(nativePowerMenuPresent(), elapsed)) {
+            PassThroughDecision.END -> {
+                FocusGuardLogger.log("PowerMenu", "Liberação encerrada: o menu do sistema fechou")
+                endPassThrough()
+                resetDetectionState()
+            }
+            PassThroughDecision.COVER_AGAIN -> {
+                FocusGuardLogger.log("PowerMenu", "Liberação expirou: proteção de volta")
+                endPassThrough()
+                if (show()) scheduleRecheck()
+            }
+            PassThroughDecision.KEEP ->
+                mainHandler.postDelayed(passThroughRunnable, PASS_THROUGH_CHECK_MILLIS)
+        }
+    }
+
+    /** Confere as janelas pouco depois de um toque longo no System UI. */
+    private fun scheduleSafeModeProbe() {
+        mainHandler.removeCallbacksAndMessages(safeModeProbeToken)
+        SAFE_MODE_PROBE_DELAYS_MILLIS.forEach { delay ->
+            mainHandler.postAtTime(
+                Runnable { if (protectionActive && findSafeModePrompt()) blockSafeMode() },
+                safeModeProbeToken,
+                SystemClock.uptimeMillis() + delay
+            )
+        }
+    }
+
+    private fun endPassThrough() {
+        if (passThroughAction == null) return
+        passThroughAction = null
+        passThroughStartedAtElapsed = 0L
+        mainHandler.removeCallbacks(passThroughRunnable)
+        removePassThroughBanner()
+    }
+
+    /** Esconde a proteção sem esquecer qual janela é o menu do sistema. */
+    private fun hideShieldKeepingTracking() {
+        mainHandler.removeCallbacks(recheckRunnable)
+        recheckScheduled = false
+        val current = overlay
+        val params = overlayParams
+        if (overlayAttached && overlayVisible && current != null && params != null) {
+            params.alpha = 0f
+            params.flags = hiddenFlags(params.flags)
+            runCatching { windowManager.updateViewLayout(current, params) }
+        }
+        overlayVisible = false
+        overlayShownAtElapsed = 0L
+    }
+
+    private fun showPassThroughBanner(action: Action) {
+        removePassThroughBanner()
+        val banner = FrameLayout(service).apply {
+            setPadding(dp(16), 0, dp(16), 0)
+            addView(TextView(service).apply {
+                text = service.getString(
+                    R.string.protected_power_menu_pass_through,
+                    service.getString(actionLabelRes(action))
+                )
+                setTextColor(HardBlockPowerMenuColors.textPrimary)
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+                background = roundedBackground(
+                    HardBlockPowerMenuColors.card,
+                    radiusDp = 18,
+                    strokeColor = HardBlockPowerMenuColors.accent
+                )
+            }, FrameLayout.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP
+            y = dp(PASS_THROUGH_BANNER_TOP_DP)
+            title = "FocusGuardPowerMenuPassThrough"
+        }
+        runCatching { windowManager.addView(banner, params) }
+            .onSuccess { passThroughBanner = banner }
+            .onFailure { error ->
+                FocusGuardLogger.logError("PowerMenu", "Falha ao mostrar o aviso da liberação", error)
+            }
+    }
+
+    private fun removePassThroughBanner() {
+        val banner = passThroughBanner ?: return
+        passThroughBanner = null
+        runCatching { windowManager.removeViewImmediate(banner) }
+    }
+
+    private fun actionLabelRes(action: Action): Int = when (action) {
+        Action.POWER_OFF -> R.string.protected_power_menu_power_off
+        Action.RESTART -> R.string.protected_power_menu_restart
+        Action.EMERGENCY -> R.string.protected_power_menu_emergency
+        Action.MEDICAL_INFO -> R.string.protected_power_menu_medical_info
+    }
+
+    private fun nativePowerMenuPresent(): Boolean {
+        val root = findPowerMenuRoot()
+        if (root != null) {
+            recycleSafely(root)
+            return true
+        }
+        return directMatchedWindowId >= 0 &&
+            service.windows.any { it.id == directMatchedWindowId }
+    }
+
+    /**
+     * Um pedido de Modo Seguro no evento ou, durante a liberação, na janela do evento
+     * (a Samsung mostra o botão dentro do próprio menu, sem texto no evento).
+     */
+    private fun isSafeModeSignal(event: AccessibilityEvent, packageName: String): Boolean {
+        if (!PowerMenuProtectionPolicy.isSafeModePromptPackage(packageName)) return false
+        if (!isSafeModeEventType(event.eventType)) return false
+        val className = event.className?.toString().orEmpty()
+        val eventValues = buildList {
+            addAll(event.text.orEmpty())
+            add(event.contentDescription)
+        }
+        if (packageName.isNotBlank() &&
+            PowerMenuProtectionPolicy.isSafeModePrompt(packageName, className, eventValues)
+        ) {
+            return true
+        }
+        if (passThroughAction == null) return false
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            return false
+        }
+        val window = service.windows.firstOrNull { it.id == event.windowId } ?: return false
+        val root = runCatching { window.root }.getOrNull() ?: return false
+        return try {
+            rootShowsSafeModePrompt(root)
+        } finally {
+            recycleSafely(root)
+        }
+    }
+
+    /** Alguma janela do sistema mostra um pedido de Modo Seguro agora. */
+    private fun findSafeModePrompt(): Boolean = service.windows.any { window ->
+        val root = runCatching { window.root }.getOrNull() ?: return@any false
+        try {
+            rootShowsSafeModePrompt(root)
+        } finally {
+            recycleSafely(root)
+        }
+    }
+
+    private fun rootShowsSafeModePrompt(root: AccessibilityNodeInfo): Boolean {
+        val packageName = runCatching { root.packageName?.toString().orEmpty() }.getOrDefault("")
+        if (packageName.isBlank() ||
+            !PowerMenuProtectionPolicy.isSafeModePromptPackage(packageName)
+        ) {
+            return false
+        }
+        val values = mutableListOf<CharSequence?>()
+        collectText(root, values, 0)
+        return PowerMenuProtectionPolicy.isSafeModePrompt(
+            packageName,
+            root.className?.toString().orEmpty(),
+            values
+        )
+    }
+
+    /**
+     * Cobre e fecha um pedido de Modo Seguro. A proteção fica na frente enquanto o
+     * pedido existir: ninguém alcança o "OK" dele.
+     */
+    private fun blockSafeMode() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(::blockSafeMode)
+            return
+        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (overlayVisible && nowElapsed < safeModeGuardUntilElapsed) {
+            // Já coberto: a conferência periódica repete o Voltar se o pedido seguir na
+            // tela. Outro Voltar agora iria para o app que está embaixo.
+            safeModeGuardUntilElapsed = nowElapsed + SAFE_MODE_GUARD_MILLIS
+            return
+        }
+        FocusGuardLogger.log("PowerMenu", "Pedido de Modo Seguro coberto e fechado")
+        endPassThrough()
+        cancelNativePress()
+        clearPendingPrimaryAction()
+        safeModeGuardUntilElapsed = nowElapsed + SAFE_MODE_GUARD_MILLIS
+        if (!show()) {
+            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            return
+        }
+        showStatus(R.string.protected_power_menu_safe_mode_blocked)
+        closeStage = CloseStage.NONE
+        closeBackAttempts = 0
+        requestNativeBackClose()
+    }
+
+    /** Só em build de depuração: o teste de ponta a ponta força a liberação do menu. */
+    private fun passThroughForcedForTests(): Boolean =
+        (service.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+            File(service.filesDir, E2E_FORCE_PASS_THROUGH_FILE).exists()
+
+    private fun boundsOf(node: AccessibilityNodeInfo): String {
+        val bounds = Rect()
+        runCatching { node.getBoundsInScreen(bounds) }
+        return "[${bounds.left},${bounds.top}][${bounds.right},${bounds.bottom}]"
     }
 
     /**
@@ -1473,6 +1789,7 @@ class ProtectedPowerMenuController(
     }
 
     private fun scheduleRecheck() {
+        if (passThroughAction != null) return
         if (!shouldScheduleRecheck(recheckScheduled, screenOff)) return
         recheckScheduled = true
         mainHandler.postDelayed(recheckRunnable, RECHECK_DELAY_MILLIS)
@@ -1492,8 +1809,14 @@ class ProtectedPowerMenuController(
             directMatchedWindowId < 0 &&
             nowElapsed - directSignalAtElapsed <= UNDEFINED_WINDOW_GRACE_MILLIS
         val primaryConfirmationPending = hasActivePrimaryActionConfirmation(nowElapsed)
+        // Um pedido de Modo Seguro coberto segue coberto enquanto existir.
+        val safeModePromptPresent = nowElapsed < safeModeGuardUntilElapsed && findSafeModePrompt()
+        if (safeModePromptPresent) {
+            safeModeGuardUntilElapsed = nowElapsed + SAFE_MODE_GUARD_MILLIS
+        }
         val presence = when {
-            root != null || directWindowStillPresent -> PowerMenuPresence.PRESENT
+            root != null || directWindowStillPresent || safeModePromptPresent ->
+                PowerMenuPresence.PRESENT
             primaryConfirmationPending -> PowerMenuPresence.UNKNOWN
             reliableWindowObserved -> PowerMenuPresence.ABSENT_CONFIRMED
             else -> PowerMenuPresence.UNKNOWN
@@ -1735,6 +2058,25 @@ class ProtectedPowerMenuController(
         ): Boolean = !overlayVisible &&
             eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
 
+        /**
+         * Com o menu do sistema liberado: o menu fechar encerra a liberação (depois de
+         * um instante, para não confundir a troca de tela com o fim), e o prazo
+         * esgotado com o menu aberto devolve a proteção.
+         */
+        internal fun passThroughDecision(menuPresent: Boolean, elapsedMillis: Long): PassThroughDecision =
+            when {
+                !menuPresent && elapsedMillis >= PASS_THROUGH_MIN_MILLIS -> PassThroughDecision.END
+                elapsedMillis >= PASS_THROUGH_WINDOW_MILLIS -> PassThroughDecision.COVER_AGAIN
+                else -> PassThroughDecision.KEEP
+            }
+
+        /** Eventos que trazem o texto de um pedido de Modo Seguro na tela. */
+        internal fun isSafeModeEventType(eventType: Int): Boolean =
+            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+
         internal fun shouldInspectExactPowerWindow(
             packageName: String,
             relevantEvent: Boolean
@@ -1761,6 +2103,14 @@ class ProtectedPowerMenuController(
         }
 
         const val MAX_PARENT_DEPTH = 8
+        const val PRIMARY_SENT_FOLLOW_UP_MILLIS = 2_000L
+        const val PASS_THROUGH_CHECK_MILLIS = 400L
+        const val PASS_THROUGH_MIN_MILLIS = 800L
+        const val PASS_THROUGH_WINDOW_MILLIS = 15_000L
+        const val PASS_THROUGH_BANNER_TOP_DP = 56
+        const val SAFE_MODE_GUARD_MILLIS = 5_000L
+        val SAFE_MODE_PROBE_DELAYS_MILLIS = longArrayOf(120L, 400L, 900L, 1_500L)
+        const val E2E_FORCE_PASS_THROUGH_FILE = "e2e_power_menu_pass_through"
         const val MAX_NEARBY_CONTROLS = 40
         const val MAX_TREE_DEPTH = 12
         const val MAX_CHILDREN_PER_NODE = 30

@@ -4,6 +4,7 @@ import android.view.accessibility.AccessibilityEvent
 import com.focusguard.security.PowerMenuProtectionPolicy.Action
 import com.focusguard.service.ProtectedPowerMenuController.NativePressMethod
 import com.focusguard.service.ProtectedPowerMenuController.NativePressStep
+import com.focusguard.service.ProtectedPowerMenuController.PassThroughDecision
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -153,6 +154,46 @@ class PowerMenuNativePressPolicyTest {
                 overlayVisible = false
             )
         ).isFalse()
+    }
+
+    @Test
+    fun `the released system menu ends when it closes and is covered again when time runs out`() {
+        val min = ProtectedPowerMenuController.PASS_THROUGH_MIN_MILLIS
+        val window = ProtectedPowerMenuController.PASS_THROUGH_WINDOW_MILLIS
+
+        // Logo depois de liberar, a troca de tela não encerra nada.
+        assertThat(ProtectedPowerMenuController.passThroughDecision(false, min - 1))
+            .isEqualTo(PassThroughDecision.KEEP)
+        assertThat(ProtectedPowerMenuController.passThroughDecision(true, 1_000L))
+            .isEqualTo(PassThroughDecision.KEEP)
+        // O menu fechou: a ação aconteceu ou a pessoa desistiu.
+        assertThat(ProtectedPowerMenuController.passThroughDecision(false, min))
+            .isEqualTo(PassThroughDecision.END)
+        assertThat(ProtectedPowerMenuController.passThroughDecision(false, window + 1))
+            .isEqualTo(PassThroughDecision.END)
+        // Prazo esgotado com o menu aberto: a proteção volta.
+        assertThat(ProtectedPowerMenuController.passThroughDecision(true, window))
+            .isEqualTo(PassThroughDecision.COVER_AGAIN)
+    }
+
+    @Test
+    fun `safe mode is watched on window events and presses only`() {
+        listOf(
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED
+        ).forEach { type ->
+            assertThat(ProtectedPowerMenuController.isSafeModeEventType(type)).isTrue()
+        }
+        listOf(
+            AccessibilityEvent.TYPE_ANNOUNCEMENT,
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ).forEach { type ->
+            assertThat(ProtectedPowerMenuController.isSafeModeEventType(type)).isFalse()
+        }
     }
 
     private fun step(

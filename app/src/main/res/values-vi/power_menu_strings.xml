@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">Nhấn lại %1$s để xác nhận.</string>
+    <string name="protected_power_menu_pass_through">Chạm vào %1$s trong menu hệ thống và làm theo các bước của điện thoại.</string>
+    <string name="protected_power_menu_safe_mode_blocked">Chế độ an toàn bị chặn khi HardBlock đang bảo vệ thiết bị.</string>
 </resources>

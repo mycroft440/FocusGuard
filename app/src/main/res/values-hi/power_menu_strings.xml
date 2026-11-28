@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">पुष्टि करने के लिए %1$s पर फिर से टैप करें।</string>
+    <string name="protected_power_menu_pass_through">सिस्टम मेनू में %1$s पर टैप करें और फ़ोन के निर्देशों का पालन करें।</string>
+    <string name="protected_power_menu_safe_mode_blocked">जब तक HardBlock डिवाइस को सुरक्षित रख रहा है, सेफ़ मोड ब्लॉक है।</string>
 </resources>

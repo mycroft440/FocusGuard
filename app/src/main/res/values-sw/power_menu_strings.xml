@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">Gusa %1$s tena ili kuthibitisha.</string>
+    <string name="protected_power_menu_pass_through">Gusa %1$s kwenye menyu ya mfumo na ufuate hatua za simu.</string>
+    <string name="protected_power_menu_safe_mode_blocked">Hali Salama imezuiwa wakati HardBlock inalinda kifaa.</string>
 </resources>

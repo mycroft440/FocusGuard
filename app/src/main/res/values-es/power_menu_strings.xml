@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">Toca %1$s de nuevo para confirmar.</string>
+    <string name="protected_power_menu_pass_through">Toca %1$s en el menú del sistema y sigue los pasos del teléfono.</string>
+    <string name="protected_power_menu_safe_mode_blocked">El Modo seguro está bloqueado mientras HardBlock protege el dispositivo.</string>
 </resources>

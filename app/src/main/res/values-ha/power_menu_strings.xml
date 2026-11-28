@@ -12,4 +12,6 @@
     <string name="protected_power_menu_action_unavailable">This action is not exposed by your phone\'s power menu.</string>
     <string name="protected_power_menu_action_sent">Command sent to Android.</string>
     <string name="protected_power_menu_confirm_action">Taɓa %1$s kuma don tabbatarwa.</string>
+    <string name="protected_power_menu_pass_through">Danna %1$s a menu na tsarin kuma bi matakan wayar.</string>
+    <string name="protected_power_menu_safe_mode_blocked">An toshe Yanayin Tsaro yayin da HardBlock ke kare na\'urar.</string>
 </resources>
