@@ -204,8 +204,22 @@ wait_restart_and_rearm() {
 }
 
 open_power_menu() {
+    # O app do Google troca o segurar do botão para o Assistente quando termina de
+    # iniciar: a configuração é refeita antes de cada abertura.
+    adb shell settings put global power_button_long_press 1 >/dev/null 2>&1 || true
+    if focused_window | grep -q "googlequicksearchbox"; then
+        go_home
+    fi
     adb shell input keyevent --longpress KEYCODE_POWER
     sleep 3
+    if focused_window | grep -q "googlequicksearchbox"; then
+        log "  (o Assistente abriu no lugar do menu; tentando de novo)"
+        go_home
+        adb shell settings put global power_button_long_press 1 >/dev/null 2>&1 || true
+        sleep 2
+        adb shell input keyevent --longpress KEYCODE_POWER
+        sleep 3
+    fi
     local waited=3
     while [ "$waited" -lt 20 ] && [ "$(overlay_state)" != "VISIVEL" ]; do
         sleep 1
