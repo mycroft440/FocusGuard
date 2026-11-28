@@ -334,6 +334,24 @@ false_positive_round() {
     fi
 }
 
+# O que o Android diz do serviço de acessibilidade quando a proteção não aparece.
+diagnose_missing_shield() {
+    adb logcat -d > "$OUT/logcat-protecao-ausente.txt" 2>/dev/null || true
+    adb shell dumpsys accessibility > "$OUT/acessibilidade.txt" 2>/dev/null || true
+    local pid
+    pid="$(adb shell pidof "$PKG" | tr -d '\r')"
+    log "  diagnóstico: processo do app=${pid:-nenhum}"
+    log "  serviços ligados: $(tr -d '\r' < "$OUT/acessibilidade.txt" | grep -o 'BlockingAccessibilityService[^,}]*' | sort -u | head -n 3 | tr '\n' ' ')"
+    tr -d '\r' < "$OUT/acessibilidade.txt" | grep -iE "Bound services|Enabled services|Binding services|crashed|isAccessibilityEnabled|service=.*focusguard" \
+        | head -n 12 | sed 's/^/    /' | tee -a "$RESULTS"
+    if [ -n "$pid" ]; then
+        tr -d '\r' < "$OUT/logcat-protecao-ausente.txt" | grep " $pid " | grep -vE "CoreBackPreview|InputManager-JNI" \
+            | tail -n 25 | sed 's/^/    /' | tee -a "$RESULTS"
+    fi
+    tr -d '\r' < "$OUT/logcat-protecao-ausente.txt" | grep -iE "AccessibilityManagerService|AccessibilityServiceConnection|FATAL|AndroidRuntime" \
+        | tail -n 15 | sed 's/^/    /' | tee -a "$RESULTS"
+}
+
 shield_round() {
     log "[atual] Menu de energia aberto pelo botão de ligar"
     open_power_menu
@@ -348,6 +366,7 @@ shield_round() {
         log "  RESULTADO: a proteção cobre o menu de energia"
     else
         log "  RESULTADO: FALHA, a proteção não apareceu sobre o menu"
+        diagnose_missing_shield
     fi
 
     log "[atual] Cancelar na proteção"
