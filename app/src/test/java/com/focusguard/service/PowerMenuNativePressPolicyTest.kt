@@ -9,21 +9,23 @@ import org.junit.Test
 
 class PowerMenuNativePressPolicyTest {
     @Test
-    fun `power off starts with a real tap and alternates with the accessibility click`() {
-        val methods = (0 until ProtectedPowerMenuController.MAX_PRIMARY_PRESS_ATTEMPTS).map {
-            ProtectedPowerMenuController.nativePressMethod(Action.POWER_OFF, it)
+    fun `power off and restart start with a real tap and alternate with the accessibility click`() {
+        listOf(Action.POWER_OFF, Action.RESTART).forEach { action ->
+            val methods = (0 until ProtectedPowerMenuController.MAX_PRIMARY_PRESS_ATTEMPTS).map {
+                ProtectedPowerMenuController.nativePressMethod(action, it)
+            }
+            assertThat(methods).containsExactly(
+                NativePressMethod.TAP,
+                NativePressMethod.CLICK,
+                NativePressMethod.TAP,
+                NativePressMethod.CLICK
+            ).inOrder()
         }
-        assertThat(methods).containsExactly(
-            NativePressMethod.TAP,
-            NativePressMethod.CLICK,
-            NativePressMethod.TAP,
-            NativePressMethod.CLICK
-        ).inOrder()
     }
 
     @Test
-    fun `other actions start with the accessibility click`() {
-        listOf(Action.RESTART, Action.EMERGENCY, Action.MEDICAL_INFO).forEach { action ->
+    fun `emergency actions start with the accessibility click`() {
+        listOf(Action.EMERGENCY, Action.MEDICAL_INFO).forEach { action ->
             assertThat(ProtectedPowerMenuController.nativePressMethod(action, 0))
                 .isEqualTo(NativePressMethod.CLICK)
             assertThat(ProtectedPowerMenuController.nativePressMethod(action, 1))

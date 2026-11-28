@@ -1602,13 +1602,15 @@ class ProtectedPowerMenuController(
 
     companion object {
         /**
-         * Desligar começa pelo toque real: há menus que aceitam o clique de
-         * acessibilidade nesse botão e não desligam. As outras ações começam pelo
-         * clique, que não precisa abrir a proteção aos toques. A cada nova tentativa
-         * o método alterna.
+         * Desligar e Reiniciar começam pelo toque real: há menus que aceitam o clique
+         * de acessibilidade nesses botões e não desligam nem reiniciam (num aparelho,
+         * Reiniciar recebia quatro toques e o menu seguia pedindo confirmação, enquanto
+         * Desligar, que já começava pelo toque, funcionava). Emergência e Informações
+         * médicas começam pelo clique, que não precisa abrir a proteção aos toques. A
+         * cada nova tentativa o método alterna.
          */
         internal fun nativePressMethod(action: Action, attempt: Int): NativePressMethod {
-            val tapFirst = action == Action.POWER_OFF
+            val tapFirst = action == Action.POWER_OFF || action == Action.RESTART
             val firstMethodTurn = attempt % 2 == 0
             return if (firstMethodTurn == tapFirst) NativePressMethod.TAP else NativePressMethod.CLICK
         }
