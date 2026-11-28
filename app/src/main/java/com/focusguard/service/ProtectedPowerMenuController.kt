@@ -115,6 +115,7 @@ class ProtectedPowerMenuController(
     private var safeModeGuardUntilElapsed = 0L
     private val passThroughRunnable = Runnable { checkPassThrough() }
     private val safeModeProbeToken = Any()
+    private val safeModeBackRunnable = Runnable { requestNativeBackClose() }
 
     fun isVisible(): Boolean = overlayVisible
 
@@ -634,6 +635,7 @@ class ProtectedPowerMenuController(
         recheckScheduled = false
         endPassThrough()
         mainHandler.removeCallbacksAndMessages(safeModeProbeToken)
+        mainHandler.removeCallbacks(safeModeBackRunnable)
         safeModeGuardUntilElapsed = 0L
         val current = overlay
         if (current != null && overlayAttached) {
@@ -1007,6 +1009,9 @@ class ProtectedPowerMenuController(
                 FocusGuardLogger.log("PowerMenu", "Liberação encerrada: o menu do sistema fechou")
                 endPassThrough()
                 resetDetectionState()
+                // Segurar Desligar fecha o menu antes de o Android abrir o pedido de
+                // Modo Seguro: as janelas são conferidas mais um pouco.
+                scheduleSafeModeProbe()
             }
             PassThroughDecision.COVER_AGAIN -> {
                 FocusGuardLogger.log("PowerMenu", "Liberação expirou: proteção de volta")
@@ -1205,7 +1210,11 @@ class ProtectedPowerMenuController(
         showStatus(R.string.protected_power_menu_safe_mode_blocked)
         closeStage = CloseStage.NONE
         closeBackAttempts = 0
-        requestNativeBackClose()
+        // O pedido ainda pode estar abrindo: o Voltar espera ele ganhar o foco, para
+        // não cair no app que está embaixo. A proteção já cobre o pedido.
+        mainHandler.removeCallbacks(safeModeBackRunnable)
+        mainHandler.postDelayed(safeModeBackRunnable, SAFE_MODE_BACK_DELAY_MILLIS)
+        scheduleRecheck()
     }
 
     /** Só em build de depuração: o teste de ponta a ponta força a liberação do menu. */
@@ -1810,14 +1819,17 @@ class ProtectedPowerMenuController(
             nowElapsed - directSignalAtElapsed <= UNDEFINED_WINDOW_GRACE_MILLIS
         val primaryConfirmationPending = hasActivePrimaryActionConfirmation(nowElapsed)
         // Um pedido de Modo Seguro coberto segue coberto enquanto existir.
-        val safeModePromptPresent = nowElapsed < safeModeGuardUntilElapsed && findSafeModePrompt()
+        val safeModeGuardActive = nowElapsed < safeModeGuardUntilElapsed
+        val safeModePromptPresent = safeModeGuardActive && findSafeModePrompt()
         if (safeModePromptPresent) {
             safeModeGuardUntilElapsed = nowElapsed + SAFE_MODE_GUARD_MILLIS
         }
         val presence = when {
             root != null || directWindowStillPresent || safeModePromptPresent ->
                 PowerMenuPresence.PRESENT
-            primaryConfirmationPending -> PowerMenuPresence.UNKNOWN
+            // Logo depois de cobrir um pedido de Modo Seguro, ele pode sumir e voltar
+            // da lista de janelas enquanto abre: a proteção não sai por isso.
+            primaryConfirmationPending || safeModeGuardActive -> PowerMenuPresence.UNKNOWN
             reliableWindowObserved -> PowerMenuPresence.ABSENT_CONFIRMED
             else -> PowerMenuPresence.UNKNOWN
         }
@@ -2109,6 +2121,7 @@ class ProtectedPowerMenuController(
         const val PASS_THROUGH_WINDOW_MILLIS = 15_000L
         const val PASS_THROUGH_BANNER_TOP_DP = 56
         const val SAFE_MODE_GUARD_MILLIS = 5_000L
+        const val SAFE_MODE_BACK_DELAY_MILLIS = 250L
         val SAFE_MODE_PROBE_DELAYS_MILLIS = longArrayOf(120L, 400L, 900L, 1_500L)
         const val E2E_FORCE_PASS_THROUGH_FILE = "e2e_power_menu_pass_through"
         const val MAX_NEARBY_CONTROLS = 40

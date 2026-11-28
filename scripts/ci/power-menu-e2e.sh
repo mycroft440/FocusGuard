@@ -206,6 +206,14 @@ wait_restart_and_rearm() {
 open_power_menu() {
     adb shell input keyevent --longpress KEYCODE_POWER
     sleep 3
+    local waited=3
+    while [ "$waited" -lt 20 ] && [ "$(overlay_state)" != "VISIVEL" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [ "$waited" -gt 3 ]; then
+        log "  (a proteção levou ${waited}s para aparecer)"
+    fi
 }
 
 go_home() {
@@ -371,9 +379,9 @@ passthrough_expiry_round() {
     else
         log "  RESULTADO: FALHA na liberação (liberado=$released, aviso=$banner, depois=$back)"
     fi
-    power_logs "Liberação"
     tap_card CANCEL
     sleep 3
+    power_logs "Liberação"
     go_home
 }
 
@@ -527,6 +535,18 @@ power_off_round() {
 # - tela de bloqueio ligada (deslizar), para ela aparecer ao acender a tela;
 # - o shell pode postar notificações (o Android 13+ pede a permissão).
 prepare_device() {
+    # A troca de idioma reinicia o framework logo depois do boot: espera ele responder.
+    for _ in $(seq 1 60); do
+        if adb shell settings get global power_button_long_press >/dev/null 2>&1 &&
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            break
+        fi
+        sleep 2
+    done
+    sleep 5
+    adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
+    adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
+    adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
     adb shell settings put global power_button_long_press 1
     adb shell locksettings set-disabled false >/dev/null 2>&1 || true
     adb shell pm grant com.android.shell android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true

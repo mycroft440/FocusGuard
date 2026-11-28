@@ -108,7 +108,8 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          disable-animations: true
+          # O script desliga as animações depois que o framework volta da troca de idioma.
+          disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -change-locale ${{ matrix.locale }}
           script: bash scripts/ci/power-menu-e2e.sh
 
