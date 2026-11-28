@@ -99,7 +99,8 @@ object PowerMenuProtectionPolicy {
     ).map(::normalize)
 
     /** Janelas que podem pedir o Modo Seguro: o System UI e os diálogos do Android. */
-    private val safeModePromptPackages = systemUiPackages + "android"
+    private const val ANDROID_SYSTEM_PACKAGE = "android"
+    private val safeModePromptPackages = systemUiPackages + ANDROID_SYSTEM_PACKAGE
 
     /** Pacote de janela que pode pedir o Modo Seguro (vazio: alguns fabricantes omitem). */
     fun isSafeModePromptPackage(packageName: String): Boolean =
@@ -108,6 +109,12 @@ object PowerMenuProtectionPolicy {
     /**
      * True quando um evento ou uma janela do sistema pede o Modo Seguro. Notificações
      * e a barra de status nunca contam: uma notificação pode só mencionar o modo.
+     *
+     * No System UI só conta o botão com o nome exato do modo ("Modo de segurança", o
+     * botão que a Samsung mostra ao segurar Desligar). O próprio menu de energia pode
+     * citar o modo numa dica ("mantenha Desligar pressionado para o modo de
+     * segurança"); tomar essa dica pelo pedido fechava o menu a cada abertura. O
+     * diálogo do Android ("Reiniciar no modo de segurança?") vem do pacote android.
      */
     fun isSafeModePrompt(
         packageName: String,
@@ -120,9 +127,14 @@ object PowerMenuProtectionPolicy {
         }
         // A cortina e a tela de bloqueio mostram notificações de qualquer app.
         if (hasNonPowerSurfaceId(values)) return false
+        val systemDialog = packageName == ANDROID_SYSTEM_PACKAGE
         return values.any { value ->
-            val normalizedValue = normalize(value?.toString().orEmpty())
-            normalizedValue.isNotBlank() && safeModeTerms.any(normalizedValue::contains)
+            val normalizedValue = normalize(value?.toString().orEmpty()).trim()
+            when {
+                normalizedValue.isEmpty() -> false
+                systemDialog -> safeModeTerms.any(normalizedValue::contains)
+                else -> normalizedValue.trimEnd('.', '!', '?', ':') in safeModeTerms
+            }
         }
     }
 

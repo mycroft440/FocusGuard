@@ -389,6 +389,38 @@ class PowerMenuProtectionPolicyTest {
     }
 
     @Test
+    fun `a power menu that only mentions safe mode in a hint is not a prompt`() {
+        // Menu de energia (Samsung) com uma dica de acessibilidade que cita o modo:
+        // a vigia não pode fechar o menu por isso.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "com.android.systemui.globalactions.GlobalActionsDialogLite",
+                values = listOf(
+                    "Desligar",
+                    "Toque e mantenha pressionado para reiniciar no modo de segurança",
+                    "Reiniciar"
+                )
+            )
+        ).isFalse()
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "android.widget.Button",
+                values = listOf("Desligar. Mantenha pressionado para o Modo de segurança")
+            )
+        ).isFalse()
+        // O botão do Modo Seguro, com o nome exato, continua sendo o pedido.
+        assertThat(
+            PowerMenuProtectionPolicy.isSafeModePrompt(
+                packageName = "com.android.systemui",
+                className = "android.widget.Button",
+                values = listOf(" Safe mode ")
+            )
+        ).isTrue()
+    }
+
+    @Test
     fun `safe mode prompts come only from system ui and android windows`() {
         assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("android")).isTrue()
         assertThat(PowerMenuProtectionPolicy.isSafeModePromptPackage("com.android.systemui")).isTrue()
