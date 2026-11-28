@@ -600,7 +600,8 @@ install_and_arm "e2e-apks/new.apk"
 false_positive_round "atual"
 adb logcat -c >/dev/null 2>&1 || true
 shield_round
-dump_native_menu
+# dump_native_menu fica fora: o uiautomator suspende os outros serviços de
+# acessibilidade e, no Android 16, o do app deixava de receber eventos depois.
 emergency_round
 
 force_pass_through
